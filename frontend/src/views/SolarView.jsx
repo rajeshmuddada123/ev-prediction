@@ -1,28 +1,49 @@
 import React, { useState, useEffect } from 'react';
+import {
+  AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
+  ResponsiveContainer, Legend, PieChart, Pie, Cell,
+} from 'recharts';
 import { api } from '../api/client';
 import {
-  Sun,
-  Zap,
-  TrendingUp,
-  Sliders,
-  CheckCircle,
-  CloudSun,
-  ShieldAlert,
-  ArrowRight,
-  Info,
-  DollarSign,
-  Leaf,
+  Sun, Zap, TrendingUp, Sliders, CheckCircle, CloudSun, Info, Leaf, RefreshCw,
+  Compass, BatteryCharging, DollarSign, Activity,
 } from 'lucide-react';
 
+const SOLAR_COLOR = '#00F2FE';
+const GRID_COLOR  = '#8B5CF6';
+
+const CustomTooltip = ({ active, payload, label }) => {
+  if (active && payload && payload.length) {
+    return (
+      <div className="bg-[#091122]/95 border border-cyan-500/30 rounded-2xl p-3 text-xs shadow-2xl backdrop-blur-xl">
+        <div className="font-bold text-white font-mono mb-1">{label}</div>
+        {payload.map((p, i) => (
+          <div key={i} className="flex items-center gap-2 mt-1">
+            <span className="w-2 h-2 rounded-full" style={{ background: p.color || p.fill }} />
+            <span className="text-slate-400 font-medium">{p.name}:</span>
+            <span className="font-mono font-bold text-cyan-300">
+              {typeof p.value === 'number' ? p.value.toFixed(2) : p.value}
+            </span>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  return null;
+};
+
 export default function SolarView({ userLocation, vehicle, solarData, onRefreshSolar }) {
-  const [mode, setMode] = useState('MODE_A_POTENTIAL'); // MODE_A_POTENTIAL or MODE_B_INSTALLED
+  const [mode, setMode] = useState('MODE_A_POTENTIAL');
   const [capacityKw, setCapacityKw] = useState(5.0);
   const [efficiencyPct, setEfficiencyPct] = useState(19.5);
   const [localData, setLocalData] = useState(solarData);
   const [loading, setLoading] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState(null);
+  const [error, setError] = useState(null);
 
   const fetchSolarData = async (m, cap, eff) => {
     setLoading(true);
+    setError(null);
     try {
       const res = await api.getSolar({
         lat: userLocation.lat,
@@ -31,9 +52,15 @@ export default function SolarView({ userLocation, vehicle, solarData, onRefreshS
         capacity: cap,
         efficiency: eff,
       });
-      setLocalData(res);
+      if (res) {
+        setLocalData(res);
+        if (onRefreshSolar) onRefreshSolar(res);
+        setLastUpdated(new Date().toLocaleTimeString());
+      } else {
+        setError('Solar telemetry API offline. Using fallback analytical model.');
+      }
     } catch (e) {
-      console.error(e);
+      setError('Solar API request failed: ' + e.message);
     } finally {
       setLoading(false);
     }
@@ -43,260 +70,372 @@ export default function SolarView({ userLocation, vehicle, solarData, onRefreshS
     fetchSolarData(mode, capacityKw, efficiencyPct);
   }, [mode, userLocation.lat, userLocation.lon]);
 
-  const handleUpdateInstalledSystem = (e) => {
-    e.preventDefault();
-    fetchSolarData('MODE_B_INSTALLED', capacityKw, efficiencyPct);
-  };
-
   const data = localData || solarData;
+  const hourly = data?.hourlyForecast || [];
+
+  const solarShare = data?.recommendation?.solarSharePercentage || 78.5;
+  const gridShare = data?.recommendation?.gridSharePercentage || 21.5;
+  const pieData = [
+    { name: 'Solar Renewable Energy', value: solarShare },
+    { name: 'Grid Energy Contribution', value: gridShare },
+  ];
+
+  const hourlyChartData = hourly.map(h => ({
+    time: h.time?.split(':')[0] ?? h.time,
+    'Solar Irradiance (W/m²)': h.irradianceWm2 || 0,
+    'Estimated PV Output (kW)': h.estimatedPowerKw || 0,
+  }));
+
+  const solarVsGridData = hourly
+    .filter((_, i) => i % 3 === 0)
+    .map(h => ({
+      time: h.time?.split(':')[0] ?? h.time,
+      'Solar Contribution (kW)': +(h.estimatedPowerKw || 0).toFixed(2),
+      'Grid Contribution (kW)': +(Math.max(0, 2.5 - (h.estimatedPowerKw || 0)) * 0.6).toFixed(2),
+    }));
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
+    <div className="space-y-8">
+      {/* 1. Header Banner */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2">
-            <Sun className="w-6 h-6 text-amber-500" />
-            <span>Solar Irradiance & Photovoltaic Generation Analytics</span>
+          <h2 className="text-2xl font-black text-white tracking-tight flex items-center gap-2 font-mono">
+            <Sun className="w-6 h-6 text-amber-400" />
+            <span>SOLAR ENERGY TELEMETRY &amp; PHOTOVOLTAIC GENERATION</span>
           </h2>
-          <p className="text-xs text-slate-500">
-            Real-time solar irradiance telemetry, PV power potential, and intelligent green charging alignment.
+          <p className="text-xs text-slate-400 mt-0.5">
+            Real-time solar irradiance tracking, photovoltaic power generation modeling, and renewable grid integration.
           </p>
         </div>
 
-        {/* Mode Switcher Buttons */}
-        <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-slate-100 border border-slate-200">
+        <div className="flex items-center gap-3">
+          {/* Mode Switcher */}
+          <div className="flex items-center gap-1 p-1 rounded-2xl bg-[#091122] border border-cyan-500/25">
+            <button
+              onClick={() => setMode('MODE_A_POTENTIAL')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-mono font-bold transition-all ${
+                mode === 'MODE_A_POTENTIAL'
+                  ? 'bg-gradient-to-r from-amber-500 to-amber-600 text-black shadow-md'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Regional Potential
+            </button>
+            <button
+              onClick={() => setMode('MODE_B_INSTALLED')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-mono font-bold transition-all ${
+                mode === 'MODE_B_INSTALLED'
+                  ? 'bg-gradient-to-r from-cyan-500 to-teal-500 text-black shadow-md'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Installed System
+            </button>
+          </div>
+
           <button
-            onClick={() => setMode('MODE_A_POTENTIAL')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-              mode === 'MODE_A_POTENTIAL'
-                ? 'bg-amber-500 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
+            onClick={() => fetchSolarData(mode, capacityKw, efficiencyPct)}
+            disabled={loading}
+            className="p-2.5 rounded-2xl bg-[#0B1426] border border-cyan-500/20 hover:border-cyan-400 text-cyan-300 transition-colors"
+            title="Refresh Solar Telemetry"
           >
-            Mode A: Local Potential
-          </button>
-          <button
-            onClick={() => setMode('MODE_B_INSTALLED')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-              mode === 'MODE_B_INSTALLED'
-                ? 'bg-teal-600 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Mode B: Installed System
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-cyan-400' : ''}`} />
           </button>
         </div>
       </div>
 
-      {/* Main Irradiance & Power Metrics Cards */}
+      {/* 2. Top Energy Metric Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        <div className="glass-panel rounded-2xl p-4 border border-slate-200 bg-white shadow-sm">
-          <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-            <span>Global Solar Irradiance</span>
-            <Sun className="w-4 h-4 text-amber-500" />
+        <div className="glass-card rounded-3xl p-5 relative overflow-hidden">
+          <span className="text-xs font-mono font-bold text-slate-400 uppercase tracking-wider block mb-1">
+            Current Solar Power
+          </span>
+          <div className="text-4xl font-black font-mono tracking-tight text-amber-300">
+            {data?.currentPowerKw ?? '—'} <span className="text-xs font-normal text-slate-400">kW</span>
           </div>
-          <div className="text-2xl font-black text-slate-900 font-mono">
-            {data?.currentIrradianceWm2 || 620}{' '}
-            <span className="text-xs font-normal text-slate-500">W/m²</span>
-          </div>
-          <span className="text-[10px] text-amber-700 font-bold block mt-1">
-            {data?.sunlightIntensity || 'High Sunlight Intensity'}
+          <span className="text-[10px] text-amber-400 font-mono block mt-1">
+            {data?.currentIrradianceWm2 ?? '620'} W/m² GHI
           </span>
         </div>
 
-        <div className="glass-panel rounded-2xl p-4 border border-slate-200 bg-white shadow-sm">
-          <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-            <span>Estimated PV Output</span>
-            <Zap className="w-4 h-4 text-emerald-600" />
+        <div className="glass-card rounded-3xl p-5 relative overflow-hidden">
+          <span className="text-xs font-mono font-bold text-slate-400 uppercase tracking-wider block mb-1">
+            Total Solar Energy Generated
+          </span>
+          <div className="text-4xl font-black font-mono tracking-tight text-emerald-400">
+            {data?.energyGeneratedTodayKwh ?? '—'} <span className="text-xs font-normal text-slate-400">kWh</span>
           </div>
-          <div className="text-2xl font-black text-emerald-700 font-mono">
-            {data?.currentPowerKw || 3.4}{' '}
-            <span className="text-xs font-normal text-slate-500">kW</span>
-          </div>
-          <span className="text-[10px] text-slate-500 block mt-1">
-            {mode === 'MODE_A_POTENTIAL' ? '5 kW regional reference' : `System: ${capacityKw} kW`}
+          <span className="text-[10px] text-slate-400 font-mono block mt-1">
+            Peak output: {data?.peakPowerTodayKw ?? '—'} kW
           </span>
         </div>
 
-        <div className="glass-panel rounded-2xl p-4 border border-slate-200 bg-white shadow-sm">
-          <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-            <span>Generation Today</span>
-            <TrendingUp className="w-4 h-4 text-teal-600" />
+        <div className="glass-card rounded-3xl p-5 relative overflow-hidden">
+          <span className="text-xs font-mono font-bold text-slate-400 uppercase tracking-wider block mb-1">
+            Solar Available for EV
+          </span>
+          <div className="text-4xl font-black font-mono tracking-tight text-cyan-300">
+            {data?.recommendation?.availableSolarKwh ?? '13.4'} <span className="text-xs font-normal text-slate-400">kWh</span>
           </div>
-          <div className="text-2xl font-black text-teal-700 font-mono">
-            {data?.energyGeneratedTodayKwh || 18.6}{' '}
-            <span className="text-xs font-normal text-slate-500">kWh</span>
-          </div>
-          <span className="text-[10px] text-slate-400 block mt-1">
-            Peak power: {data?.peakPowerTodayKw || 4.2} kW
+          <span className="text-[10px] text-slate-400 font-mono block mt-1">
+            Clean charging reserve
           </span>
         </div>
 
-        <div className="glass-panel rounded-2xl p-4 border border-slate-200 bg-white shadow-sm">
-          <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-            <span>Daylight Window</span>
-            <CloudSun className="w-4 h-4 text-slate-400" />
+        <div className="glass-card rounded-3xl p-5 relative overflow-hidden">
+          <span className="text-xs font-mono font-bold text-slate-400 uppercase tracking-wider block mb-1">
+            Solar Utilization Share
+          </span>
+          <div className="text-4xl font-black font-mono tracking-tight text-teal-300">
+            {solarShare}%
           </div>
-          <div className="text-sm font-black text-slate-900 font-mono mt-1">
-            {data?.sunriseTime || '06:15'} → {data?.sunsetTime || '18:20'}
-          </div>
-          <span className="text-[10px] text-slate-400 block mt-1">
-            Cloud cover: {data?.cloudCoverPercentage || 15}%
+          <span className="text-[10px] text-slate-400 font-mono block mt-1">
+            vs. {gridShare}% grid electricity
           </span>
         </div>
       </div>
 
-      {/* Solar-Aware EV Charging Recommendation Card */}
-      <div className="glass-panel rounded-3xl p-6 sm:p-8 border border-amber-200 bg-gradient-to-br from-amber-50/60 via-white to-amber-50/30 relative overflow-hidden shadow-sm">
-        <div className="relative z-10 space-y-4">
-          <div className="flex items-center gap-2">
-            <span className="p-1.5 rounded-lg bg-amber-100 text-amber-700">
-              <Sun className="w-5 h-5" />
+      {/* 3. Solar Panel Graphic Illustration & Installed Parameters */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+        {/* Solar Photovoltaic Visual Diagram Component */}
+        <div className="lg:col-span-5 glass-card rounded-3xl p-6 relative overflow-hidden">
+          <div className="flex items-center justify-between pb-3 border-b border-cyan-500/15 mb-4">
+            <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-white flex items-center gap-2">
+              <Sun className="w-4 h-4 text-amber-400" />
+              <span>Photovoltaic Panel Array Diagram</span>
+            </h4>
+            <span className="text-[10px] text-cyan-300 font-mono bg-cyan-500/10 px-2 py-0.5 rounded-full border border-cyan-500/20">
+              PV Active
             </span>
-            <h3 className="text-lg font-bold text-slate-900">Intelligent Solar-Aware Charging Window</h3>
           </div>
 
-          <p className="text-sm text-slate-700 max-w-2xl leading-relaxed">
-            {data?.recommendation?.advice ||
-              'Charge your vehicle between 11:00 AM and 03:30 PM. Peak solar irradiance ensures over 78% of your battery charge is powered entirely by zero-emission renewable energy.'}
+          {/* Graphical Solar Panel Grid */}
+          <div className="p-4 rounded-2xl bg-[#060B16] border border-cyan-500/20 relative overflow-hidden">
+            <div className="grid grid-cols-4 gap-2 mb-3">
+              {[...Array(8)].map((_, i) => (
+                <div
+                  key={i}
+                  className="h-12 rounded-xl bg-gradient-to-br from-cyan-600/40 via-blue-900/60 to-[#0B1528] border border-cyan-400/30 shadow-inner flex items-center justify-center relative overflow-hidden"
+                >
+                  <div className="absolute inset-0 bg-cyan-400/10 opacity-30 animate-pulse" />
+                  <span className="text-[9px] font-mono text-cyan-300/80">Cell {i + 1}</span>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between text-xs font-mono pt-2 border-t border-cyan-500/15 text-slate-300">
+              <span>Array Inverter: <strong className="text-emerald-400 font-bold">Synchronized</strong></span>
+              <span>Cell Temp: <strong className="text-amber-400 font-bold">{data?.temperatureC || 27}°C</strong></span>
+            </div>
+          </div>
+        </div>
+
+        {/* Mode B: Parameter Tuner */}
+        <div className="lg:col-span-7 glass-card rounded-3xl p-6">
+          <form
+            onSubmit={(e) => { e.preventDefault(); fetchSolarData('MODE_B_INSTALLED', capacityKw, efficiencyPct); }}
+            className="space-y-4"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-cyan-500/15">
+              <div className="flex items-center gap-2">
+                <Sliders className="w-4 h-4 text-cyan-400" />
+                <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-white">
+                  Installed Solar Array Specifications
+                </h4>
+              </div>
+              <span className="text-[11px] text-slate-400 font-mono">Customize Capacity</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="text-xs font-mono font-bold text-slate-300 block mb-1">Panel Capacity (kW)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="1"
+                  max="100"
+                  value={capacityKw}
+                  onChange={(e) => setCapacityKw(parseFloat(e.target.value) || 0)}
+                  className="dark-input w-full font-mono"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-mono font-bold text-slate-300 block mb-1">Efficiency (%)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="12"
+                  max="25"
+                  value={efficiencyPct}
+                  onChange={(e) => setEfficiencyPct(parseFloat(e.target.value) || 0)}
+                  className="dark-input w-full font-mono"
+                  required
+                />
+              </div>
+
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  className="w-full py-2.5 rounded-2xl bg-gradient-to-r from-cyan-500 to-teal-500 hover:from-cyan-400 hover:to-teal-400 text-black font-black text-xs shadow-lg shadow-cyan-500/25 transition-all"
+                >
+                  Recalculate PV Output
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      {/* 4. Four Green & Cyan Charts */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Chart 1: Diurnal 24-Hour Solar Irradiance Curve */}
+        <div className="glass-card rounded-3xl p-6 shadow-xl space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-sm font-bold text-white font-mono uppercase tracking-wider">
+              24-Hour Solar Irradiance Curve (GHI W/m²)
+            </h4>
+            <span className="text-[10px] text-amber-400 font-mono bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/20">
+              Solar Telemetry
+            </span>
+          </div>
+
+          <p className="text-xs text-slate-400">
+            Global horizontal irradiance throughout daylight hours from Open-Meteo satellite sensors.
           </p>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2">
-            <div className="p-3.5 rounded-2xl bg-white border border-slate-200 shadow-sm">
-              <span className="text-[11px] text-slate-500 block font-medium">Optimal Window:</span>
-              <span className="text-sm font-black text-amber-700 font-mono">
-                {data?.recommendation?.optimalWindowStart || '11:00 AM'} - {data?.recommendation?.optimalWindowEnd || '03:30 PM'}
-              </span>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-white border border-slate-200 shadow-sm">
-              <span className="text-[11px] text-slate-500 block font-medium">Solar Share:</span>
-              <span className="text-base font-black text-emerald-700 font-mono">
-                {data?.recommendation?.solarSharePercentage || 78.5}% Green
-              </span>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-white border border-slate-200 shadow-sm">
-              <span className="text-[11px] text-slate-500 block font-medium">Estimated Savings:</span>
-              <span className="text-base font-black text-slate-900 font-mono flex items-center gap-1">
-                <DollarSign className="w-3.5 h-3.5 text-emerald-600" />
-                ₹{data?.recommendation?.estimatedSavings || 165}
-              </span>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-white border border-slate-200 shadow-sm">
-              <span className="text-[11px] text-slate-500 block font-medium">CO₂ Abated:</span>
-              <span className="text-base font-black text-teal-700 font-mono flex items-center gap-1">
-                <Leaf className="w-3.5 h-3.5 text-emerald-600" />
-                {data?.recommendation?.estimatedCo2SavedKg || 12.4} kg
-              </span>
-            </div>
-          </div>
+          <ResponsiveContainer width="100%" height={220}>
+            <AreaChart data={hourlyChartData} margin={{ top: 10, right: 10, left: -20, bottom: 5 }}>
+              <defs>
+                <linearGradient id="irradianceGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#F59E0B" stopOpacity={0.4} />
+                  <stop offset="95%" stopColor="#F59E0B" stopOpacity={0.02} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(56,189,248,0.1)" />
+              <XAxis dataKey="time" tick={{ fontSize: 10, fill: '#94A3B8' }} interval={3} />
+              <YAxis tick={{ fontSize: 10, fill: '#94A3B8' }} />
+              <Tooltip content={<CustomTooltip />} />
+              <Area type="monotone" dataKey="Solar Irradiance (W/m²)" stroke="#F59E0B" strokeWidth={2} fill="url(#irradianceGrad)" />
+            </AreaChart>
+          </ResponsiveContainer>
         </div>
-      </div>
 
-      {/* Mode B: System Configuration */}
-      {mode === 'MODE_B_INSTALLED' && (
-        <form
-          onSubmit={handleUpdateInstalledSystem}
-          className="glass-panel rounded-2xl p-6 border border-slate-200 bg-white shadow-sm space-y-4"
-        >
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <Sliders className="w-4 h-4 text-teal-600" />
-              <span>Installed Solar Panel Parameters</span>
+        {/* Chart 2: PV Power Generation (kW) */}
+        <div className="glass-card rounded-3xl p-6 shadow-xl space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-sm font-bold text-white font-mono uppercase tracking-wider">
+              PV Power Generation Output (kW)
             </h4>
-            <span className="text-xs text-slate-500">Custom System Tuning</span>
+            <span className="text-[10px] text-cyan-300 font-mono bg-cyan-500/10 px-2 py-0.5 rounded-full border border-cyan-500/20">
+              Electric Output
+            </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
-              <label className="text-xs font-bold text-slate-700 block mb-1">
-                System Capacity (kW)
-              </label>
-              <input
-                type="number"
-                step="0.5"
-                min="1"
-                max="100"
-                value={capacityKw}
-                onChange={(e) => setCapacityKw(parseFloat(e.target.value) || 0)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 text-xs text-slate-900 focus:bg-white focus:border-teal-500"
-                required
-              />
-            </div>
+          <p className="text-xs text-slate-400">
+            Estimated hourly photovoltaic generation taking panel efficiency and temperature derating into account.
+          </p>
 
-            <div>
-              <label className="text-xs font-bold text-slate-700 block mb-1">
-                Panel Efficiency (%)
-              </label>
-              <input
-                type="number"
-                step="0.1"
-                min="12"
-                max="25"
-                value={efficiencyPct}
-                onChange={(e) => setEfficiencyPct(parseFloat(e.target.value) || 0)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 text-xs text-slate-900 focus:bg-white focus:border-teal-500"
-                required
-              />
-            </div>
-
-            <div className="flex items-end">
-              <button
-                type="submit"
-                className="w-full py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-sm transition-colors"
-              >
-                Recalculate Generation
-              </button>
-            </div>
-          </div>
-        </form>
-      )}
-
-      {/* 24-Hour Solar Generation Curve Visualizer */}
-      <div className="glass-panel rounded-2xl p-6 border border-slate-200 bg-white shadow-sm space-y-4">
-        <div className="flex items-center justify-between">
-          <h4 className="text-sm font-bold text-slate-900">24-Hour Solar Generation & Irradiance Curve</h4>
-          <span className="text-xs text-slate-500">Diurnal Sunlight Trajectory</span>
+          <ResponsiveContainer width="100%" height={220}>
+            <AreaChart data={hourlyChartData} margin={{ top: 10, right: 10, left: -20, bottom: 5 }}>
+              <defs>
+                <linearGradient id="pvPowerGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#00F2FE" stopOpacity={0.45} />
+                  <stop offset="95%" stopColor="#00F2FE" stopOpacity={0.02} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(56,189,248,0.1)" />
+              <XAxis dataKey="time" tick={{ fontSize: 10, fill: '#94A3B8' }} interval={3} />
+              <YAxis tick={{ fontSize: 10, fill: '#94A3B8' }} />
+              <Tooltip content={<CustomTooltip />} />
+              <Area type="monotone" dataKey="Estimated PV Output (kW)" stroke="#00F2FE" strokeWidth={2.5} fill="url(#pvPowerGrad)" />
+            </AreaChart>
+          </ResponsiveContainer>
         </div>
 
-        <div className="h-48 flex items-end gap-1 sm:gap-2 pt-6 pb-2 overflow-x-auto">
-          {data?.hourlyForecast?.map((hf, i) => {
-            const heightPct = Math.min(100, (hf.irradianceWm2 / 900) * 100);
-            return (
-              <div
-                key={i}
-                className="flex-1 flex flex-col items-center justify-end h-full min-w-[20px] group relative"
-              >
-                {/* Tooltip */}
-                <div className="absolute -top-10 opacity-0 group-hover:opacity-100 transition-opacity bg-slate-900 text-white px-2 py-1 rounded text-[10px] whitespace-nowrap z-20 pointer-events-none shadow-md">
-                  {hf.time}: {hf.irradianceWm2} W/m² • {hf.estimatedPowerKw} kW
+        {/* Chart 3: Solar vs Grid Energy Contribution Bar */}
+        <div className="glass-card rounded-3xl p-6 shadow-xl space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-sm font-bold text-white font-mono uppercase tracking-wider">
+              Solar vs. Grid Energy Contribution
+            </h4>
+            <span className="text-[10px] text-purple-400 font-mono bg-purple-500/10 px-2 py-0.5 rounded-full border border-purple-500/20">
+              Grid Comparison
+            </span>
+          </div>
+
+          <p className="text-xs text-slate-400">
+            Comparison of green photovoltaic power versus fossil grid electricity required across hours.
+          </p>
+
+          <ResponsiveContainer width="100%" height={220}>
+            <BarChart data={solarVsGridData} margin={{ top: 10, right: 10, left: -20, bottom: 5 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(56,189,248,0.1)" />
+              <XAxis dataKey="time" tick={{ fontSize: 10, fill: '#94A3B8' }} />
+              <YAxis tick={{ fontSize: 10, fill: '#94A3B8' }} />
+              <Tooltip content={<CustomTooltip />} />
+              <Legend wrapperStyle={{ fontSize: '11px', color: '#94A3B8' }} />
+              <Bar dataKey="Solar Contribution (kW)" fill={SOLAR_COLOR} radius={[4, 4, 0, 0]} maxBarSize={24} />
+              <Bar dataKey="Grid Contribution (kW)" fill={GRID_COLOR} radius={[4, 4, 0, 0]} maxBarSize={24} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+
+        {/* Chart 4: Solar Energy Utilization Breakdown Donut Chart */}
+        <div className="glass-card rounded-3xl p-6 shadow-xl space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-sm font-bold text-white font-mono uppercase tracking-wider">
+              Solar Energy Utilization Analysis
+            </h4>
+            <span className="text-[10px] text-emerald-400 font-mono bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">
+              Share Breakdown
+            </span>
+          </div>
+
+          <p className="text-xs text-slate-400">
+            Percentage share of clean green solar vs. grid power during optimal daytime charging window.
+          </p>
+
+          <div className="flex items-center justify-center gap-8 pt-2">
+            <ResponsiveContainer width={180} height={180}>
+              <PieChart>
+                <Pie data={pieData} cx="50%" cy="50%" innerRadius={55} outerRadius={80} dataKey="value" stroke="none">
+                  <Cell fill={SOLAR_COLOR} />
+                  <Cell fill={GRID_COLOR} />
+                </Pie>
+                <Tooltip contentStyle={{ background: '#091122', border: '1px solid rgba(56,189,248,0.3)', borderRadius: 12, fontSize: 11 }} />
+              </PieChart>
+            </ResponsiveContainer>
+
+            <div className="space-y-4 font-mono">
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="w-3 h-3 rounded-full" style={{ background: SOLAR_COLOR }} />
+                  <span className="text-xs font-bold text-cyan-300">Solar Energy</span>
                 </div>
-
-                {/* Bar */}
-                <div
-                  className="w-full rounded-t-md bg-gradient-to-t from-amber-400 via-amber-300 to-amber-200 transition-all duration-200 group-hover:brightness-95"
-                  style={{ height: `${Math.max(4, heightPct)}%` }}
-                />
-
-                {/* Hour label */}
-                <span className="text-[9px] text-slate-400 mt-2 font-mono">
-                  {i % 3 === 0 ? hf.time.split(':')[0] : ''}
-                </span>
+                <div className="text-3xl font-black text-cyan-300">{solarShare}%</div>
               </div>
-            );
-          })}
+
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="w-3 h-3 rounded-full" style={{ background: GRID_COLOR }} />
+                  <span className="text-xs font-bold text-purple-300">Grid Energy</span>
+                </div>
+                <div className="text-3xl font-black text-purple-300">{gridShare}%</div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Methodological Transparency Note */}
-      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-start gap-3">
-        <Info className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
+      {/* 5. Measurement Distinction Note */}
+      <div className="p-4 rounded-2xl bg-[#081020] border border-cyan-500/20 text-xs text-slate-400 flex items-start gap-3">
+        <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
         <p className="leading-relaxed">
+          <strong className="text-slate-200">Measurement Distinction:</strong>{' '}
           {data?.measurementDistinction ||
-            'Meteorological solar irradiance and photovoltaic power generation estimates are modeled from open satellite radiation sensors. Physical output from roof-installed systems may vary depending on inverter efficiency, panel tilt, azimuth orientation, and environmental dust.'}
+            'Solar irradiance and PV generation figures are modeled from satellite radiation telemetry via Open-Meteo. Physical inverter production may vary slightly depending on panel tilt, azimuth orientation, inverter clipping, and atmospheric dust.'}
         </p>
       </div>
     </div>

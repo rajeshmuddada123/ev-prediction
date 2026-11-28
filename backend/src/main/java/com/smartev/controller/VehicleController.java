@@ -2,6 +2,9 @@ package com.smartev.controller;
 
 import com.smartev.model.VehicleConfig;
 import com.smartev.repository.VehicleConfigRepository;
+import com.smartev.service.SecurityMonitoringService;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -14,9 +17,12 @@ import java.util.Map;
 public class VehicleController {
 
     private final VehicleConfigRepository vehicleConfigRepository;
+    private final SecurityMonitoringService securityService;
 
-    public VehicleController(VehicleConfigRepository vehicleConfigRepository) {
+    public VehicleController(VehicleConfigRepository vehicleConfigRepository,
+                             SecurityMonitoringService securityService) {
         this.vehicleConfigRepository = vehicleConfigRepository;
+        this.securityService = securityService;
     }
 
     @GetMapping
@@ -27,7 +33,24 @@ public class VehicleController {
     }
 
     @PostMapping
-    public ResponseEntity<VehicleConfig> saveVehicle(@RequestParam String deviceId, @RequestBody VehicleConfig updated) {
+    public ResponseEntity<?> saveVehicle(@RequestParam String deviceId,
+                                         @RequestBody VehicleConfig updated,
+                                         HttpServletRequest request) {
+        String clientIp = request.getRemoteAddr();
+
+        // Validate battery telemetry boundaries to prevent tampering
+        boolean valid = securityService.validateBatteryReading(
+            clientIp,
+            updated.getCurrentSocPercentage(),
+            updated.getBatteryCapacityKwh(),
+            updated.getEfficiencyKmPerKwh()
+        );
+
+        if (!valid) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(Map.of("error", "Manipulated or invalid battery telemetry rejected by security validation filter."));
+        }
+
         VehicleConfig config = vehicleConfigRepository.findByDeviceId(deviceId)
                 .orElse(new VehicleConfig());
 
