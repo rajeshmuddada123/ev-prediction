@@ -5,30 +5,31 @@ import NotificationDrawer from './components/NotificationDrawer';
 import ActiveSessionBar from './components/ActiveSessionBar';
 
 import HomeView from './views/HomeView';
-import BatteryView from './views/BatteryView';
-import RangePredictionView from './views/RangePredictionView';
 import StationsView from './views/StationsView';
-import BookingView from './views/BookingView';
-import TrackingView from './views/TrackingView';
+import BatteryView from './views/BatteryView';
 import SolarView from './views/SolarView';
 import WeatherView from './views/WeatherView';
+import SolarPredictionView from './views/SolarPredictionView';
 import SecurityView from './views/SecurityView';
-import HistoryView from './views/HistoryView';
 
 import { api } from './api/client';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('home');
+  const [activeTab, setActiveTab] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('tab') || 'home';
+  });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notificationDrawerOpen, setNotificationDrawerOpen] = useState(false);
 
-  // User live GPS location state
+  // GPS state
   const [userLocation, setUserLocation] = useState({ lat: 28.6139, lon: 77.2090 });
   const [locationName, setLocationName] = useState('New Delhi NCR');
   const [gpsAccuracy, setGpsAccuracy] = useState(null);
-  const [gpsStatus, setGpsStatus] = useState('SEEKING'); // ACTIVE, SEEKING, DENIED, UNAVAILABLE
+  const [gpsStatus, setGpsStatus] = useState('SEEKING');
 
-  // Core entities
+  // Core vehicle state
   const [vehicle, setVehicle] = useState({
     brand: 'Tata Motors',
     model: 'Nexon EV Max',
@@ -36,7 +37,6 @@ export default function App() {
     currentSocPercentage: 75.0,
     efficiencyKmPerKwh: 7.2,
     connectorType: 'CCS2',
-    registrationNumber: 'DL-01-EV-2026',
   });
 
   const [stations, setStations] = useState([]);
@@ -52,44 +52,35 @@ export default function App() {
 
   const lastFetchedLocationRef = useRef({ lat: 0, lon: 0 });
 
-  // 1. REAL-TIME USER GPS TRACKING using navigator.geolocation.watchPosition()
+  // 1. Continuous Live GPS via navigator.geolocation.watchPosition()
   useEffect(() => {
     let watchId = null;
-
     if ('geolocation' in navigator) {
       setGpsStatus('SEEKING');
-
       watchId = navigator.geolocation.watchPosition(
         (pos) => {
           const lat = pos.coords.latitude;
           const lon = pos.coords.longitude;
           const accuracy = pos.coords.accuracy;
-
           setUserLocation({ lat, lon });
           setGpsAccuracy(accuracy);
           setGpsStatus('ACTIVE');
           setLocationName(`GPS Live (±${Math.round(accuracy)}m)`);
         },
         (err) => {
-          console.warn('Geolocation watch error:', err.message);
           if (err.code === 1) {
             setGpsStatus('DENIED');
-            setLocationName('GPS Permission Denied (Manual Mode)');
+            setLocationName('GPS Permission Denied');
           } else {
             setGpsStatus('UNAVAILABLE');
-            setLocationName('GPS Unavailable (Using Regional Mode)');
+            setLocationName('GPS Regional Mode');
           }
         },
-        {
-          enableHighAccuracy: true,
-          maximumAge: 15000,
-          timeout: 20000,
-        }
+        { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 }
       );
     } else {
       setGpsStatus('UNAVAILABLE');
     }
-
     return () => {
       if (watchId !== null && 'geolocation' in navigator) {
         navigator.geolocation.clearWatch(watchId);
@@ -97,51 +88,50 @@ export default function App() {
     };
   }, []);
 
-  // Recenter GPS Trigger
   const handleRecenterGps = () => {
     if ('geolocation' in navigator) {
       setGpsStatus('SEEKING');
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          const lat = pos.coords.latitude;
-          const lon = pos.coords.longitude;
-          const accuracy = pos.coords.accuracy;
-
-          setUserLocation({ lat, lon });
-          setGpsAccuracy(accuracy);
+          setUserLocation({ lat: pos.coords.latitude, lon: pos.coords.longitude });
+          setGpsAccuracy(pos.coords.accuracy);
           setGpsStatus('ACTIVE');
-          setLocationName(`GPS Live (±${Math.round(accuracy)}m)`);
+          setLocationName(`GPS Live (±${Math.round(pos.coords.accuracy)}m)`);
         },
         (err) => {
-          if (err.code === 1) setGpsStatus('DENIED');
-          else setGpsStatus('UNAVAILABLE');
+          setGpsStatus(err.code === 1 ? 'DENIED' : 'UNAVAILABLE');
         },
         { enableHighAccuracy: true, timeout: 12000 }
       );
     }
   };
 
-  // 2. Fetch Nearby Stations & Overpass Data when user moves significantly (>1km)
+  // 2. Fetch telemetry when coordinates move significantly (>1km)
   const fetchNearbyData = async (lat, lon) => {
     setLoadingStations(true);
     try {
-      // Fetch stations (combines local database + OpenStreetMap Overpass live chargers)
-      const stList = await api.getStations({ lat, lon, radius: 30 });
-      setStations(stList);
-      if (stList.length > 0 && !selectedStation) {
-        setSelectedStation(stList[0]);
+      const [stRes, solRes, weatherRes] = await Promise.allSettled([
+        api.getStations({ lat, lon, radius: 30 }),
+        api.getSolar({ lat, lon }),
+        api.getWeather(lat, lon),
+      ]);
+
+      if (stRes.status === 'fulfilled' && Array.isArray(stRes.value)) {
+        setStations(stRes.value);
+        if (stRes.value.length > 0 && !selectedStation) {
+          setSelectedStation(stRes.value[0]);
+        }
       }
-
-      // Fetch Solar & Weather
-      const sol = await api.getSolar({ lat, lon });
-      if (sol) setSolarData(sol);
-
-      const w = await api.getWeather(lat, lon);
-      if (w) setWeatherData(w);
+      if (solRes.status === 'fulfilled' && solRes.value) {
+        setSolarData(solRes.value);
+      }
+      if (weatherRes.status === 'fulfilled' && weatherRes.value) {
+        setWeatherData(weatherRes.value);
+      }
 
       lastFetchedLocationRef.current = { lat, lon };
     } catch (e) {
-      console.error('Error fetching station/solar/weather telemetry:', e);
+      console.error('fetchNearbyData error:', e);
     } finally {
       setLoadingStations(false);
     }
@@ -149,33 +139,29 @@ export default function App() {
 
   useEffect(() => {
     const prev = lastFetchedLocationRef.current;
-    const distanceMoved = Math.sqrt(
+    const dist = Math.sqrt(
       Math.pow((userLocation.lat - prev.lat) * 111, 2) +
       Math.pow((userLocation.lon - prev.lon) * 111, 2)
     );
-
-    // Initial fetch or if user moved > 1 km
-    if (prev.lat === 0 || distanceMoved > 1.0) {
+    if (prev.lat === 0 || dist > 1.0) {
       fetchNearbyData(userLocation.lat, userLocation.lon);
     }
   }, [userLocation.lat, userLocation.lon]);
 
-  // Initial user settings & notifications
+  // Initial load
   useEffect(() => {
     const initData = async () => {
       const v = await api.getVehicle();
       if (v) setVehicle(v);
-
       const notifs = await api.getNotifications();
       setNotifications(notifs);
-
       const chg = await api.getActiveCharging();
       setActiveChargingSession(chg);
     };
     initData();
   }, []);
 
-  // Periodic active charging polling
+  // Polling for active charging session
   useEffect(() => {
     const interval = setInterval(async () => {
       try {
@@ -186,14 +172,12 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
-  // Handle Manual City Switch
   const handleChangeLocation = (lat, lon, name) => {
     setUserLocation({ lat, lon });
     setLocationName(name);
     setGpsStatus('ACTIVE');
   };
 
-  // Handle Vehicle Save
   const handleSaveVehicle = async (data) => {
     const saved = await api.saveVehicle(data);
     if (saved) setVehicle(saved);
@@ -203,7 +187,6 @@ export default function App() {
     setVehicle((prev) => ({ ...prev, currentSocPercentage: val }));
   };
 
-  // Cross-Navigation Actions
   const handleSelectStation = async (st) => {
     setSelectedStation(st);
     if (st) {
@@ -212,22 +195,10 @@ export default function App() {
     }
   };
 
-  const handleBookStation = (st) => {
-    setSelectedStation(st);
-    setActiveTab('booking');
-  };
-
-  const handleTrackToStation = (st) => {
-    setSelectedStation(st);
-    setActiveTab('tracking');
-  };
-
   const handleStopCharging = async (sessionId) => {
     try {
       await api.stopCharging(sessionId);
       setActiveChargingSession(null);
-      const notifs = await api.getNotifications();
-      setNotifications(notifs);
     } catch (e) {
       console.error(e);
     }
@@ -236,20 +207,25 @@ export default function App() {
   const unreadNotifCount = notifications.filter((n) => !n.isRead).length;
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex">
-      {/* Sidebar Navigation */}
+    <div className="min-h-screen bg-[#060A13] text-slate-200 flex">
+      {/* 1. Sidebar with Collapsible Toggle */}
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed(!sidebarCollapsed)}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         unreadNotifications={unreadNotifCount}
       />
 
-      {/* Main Content Area */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        {/* Top Header */}
+      {/* 2. Main Content Viewport */}
+      <div className={`flex-1 flex flex-col min-w-0 transition-all duration-300 ease-in-out ${
+        sidebarCollapsed ? 'lg:pl-20' : 'lg:pl-72'
+      }`}>
+        {/* Cockpit Header */}
         <Header
+          activeTab={activeTab}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           userLocation={userLocation}
           locationName={locationName}
@@ -262,10 +238,12 @@ export default function App() {
           activeChargingSession={activeChargingSession}
           activeTracking={activeTracking}
           solarSummary={solarData}
+          onNavigateTab={setActiveTab}
         />
 
         {/* Dynamic Page Views */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto pb-28">
+          {/* 1. Overview */}
           {activeTab === 'home' && (
             <HomeView
               vehicle={vehicle}
@@ -280,28 +258,12 @@ export default function App() {
               onRecenterGps={handleRecenterGps}
               solarData={solarData}
               weatherData={weatherData}
-              onBookStation={handleBookStation}
               loadingStations={loadingStations}
             />
           )}
 
-          {activeTab === 'battery' && (
-            <BatteryView
-              vehicle={vehicle}
-              onSaveVehicle={handleSaveVehicle}
-            />
-          )}
-
-          {activeTab === 'range' && (
-            <RangePredictionView
-              vehicle={vehicle}
-              weatherData={weatherData}
-              onSelectStation={handleSelectStation}
-              onNavigateTab={setActiveTab}
-            />
-          )}
-
-          {activeTab === 'stations' && (
+          {/* 2. EV Charging Map */}
+          {activeTab === 'map' && (
             <StationsView
               stations={stations}
               userLocation={userLocation}
@@ -309,8 +271,6 @@ export default function App() {
               gpsStatus={gpsStatus}
               selectedStation={selectedStation}
               onSelectStation={handleSelectStation}
-              onBookStation={handleBookStation}
-              onTrackToStation={handleTrackToStation}
               onRecenterGps={handleRecenterGps}
               routeCoordinates={routeCoordinates}
               loadingStations={loadingStations}
@@ -318,28 +278,15 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'booking' && (
-            <BookingView
-              stations={stations}
-              selectedStation={selectedStation}
-              onSelectStation={handleSelectStation}
+          {/* 3. Battery Analytics */}
+          {activeTab === 'battery' && (
+            <BatteryView
               vehicle={vehicle}
+              onSaveVehicle={handleSaveVehicle}
             />
           )}
 
-          {activeTab === 'tracking' && (
-            <TrackingView
-              stations={stations}
-              selectedStation={selectedStation}
-              onSelectStation={handleSelectStation}
-              userLocation={userLocation}
-              gpsAccuracy={gpsAccuracy}
-              gpsStatus={gpsStatus}
-              onRecenterGps={handleRecenterGps}
-              vehicle={vehicle}
-            />
-          )}
-
+          {/* 4. Solar Monitoring */}
           {activeTab === 'solar' && (
             <SolarView
               userLocation={userLocation}
@@ -349,6 +296,7 @@ export default function App() {
             />
           )}
 
+          {/* 5. Weather Monitoring */}
           {activeTab === 'weather' && (
             <WeatherView
               userLocation={userLocation}
@@ -357,16 +305,23 @@ export default function App() {
             />
           )}
 
+          {/* 6. Solar Prediction */}
+          {activeTab === 'solar-prediction' && (
+            <SolarPredictionView
+              vehicle={vehicle}
+              solarData={solarData}
+              weatherData={weatherData}
+              onNavigateTab={setActiveTab}
+            />
+          )}
+
+          {/* 7. Cybersecurity */}
           {activeTab === 'security' && (
             <SecurityView />
           )}
-
-          {activeTab === 'history' && (
-            <HistoryView />
-          )}
         </main>
 
-        {/* Floating Active Charging HUD bar */}
+        {/* Floating Active Charging HUD Bar */}
         <ActiveSessionBar
           session={activeChargingSession}
           onStopCharging={handleStopCharging}

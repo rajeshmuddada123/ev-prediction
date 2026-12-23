@@ -13,6 +13,7 @@ import {
   AlertCircle,
   MapPin,
   Locate,
+  Radio,
 } from 'lucide-react';
 
 export default function TrackingView({
@@ -89,7 +90,6 @@ export default function TrackingView({
           // Arrived
           setIsTracking(false);
           setCurrentSpeed(0);
-          alert('You have safely arrived at ' + targetStation.name + '!');
         }
       }, 2000);
     } else {
@@ -99,155 +99,121 @@ export default function TrackingView({
     return () => {
       if (interval) clearInterval(interval);
     };
-  }, [isTracking, routeCoords]);
-
-  const handleToggleTracking = () => {
-    if (isTracking) {
-      setIsTracking(false);
-      api.stopTracking().catch(() => {});
-    } else {
-      setIsTracking(true);
-    }
-  };
+  }, [isTracking, targetStation, routeCoords]);
 
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2">
-            <Navigation className="w-6 h-6 text-teal-600" />
-            <span>Real-Time Vehicle Navigation & Route Telemetry</span>
+          <h2 className="text-2xl font-black text-white tracking-tight flex items-center gap-2">
+            <Navigation className="w-6 h-6 text-teal-400" />
+            <span>Live GPS Navigation &amp; Fleet Telemetry</span>
           </h2>
-          <p className="text-xs text-slate-500">
-            Live GPS route tracking, distance countdown, arrival ETA, and battery drain rate.
+          <p className="text-xs text-slate-400 mt-0.5">
+            Turn-by-turn routing via Open Source Routing Machine (OSRM) and continuous battery burn rate monitoring.
           </p>
         </div>
 
-        <button
-          onClick={handleToggleTracking}
-          className={`px-5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all shadow-md ${
-            isTracking
-              ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-rose-600/20 animate-pulse'
-              : 'bg-teal-600 hover:bg-teal-700 text-white shadow-teal-600/20'
-          }`}
-        >
-          {isTracking ? (
-            <>
-              <Square className="w-4 h-4 fill-current" />
-              <span>Stop Active Tracking</span>
-            </>
-          ) : (
-            <>
-              <Play className="w-4 h-4 fill-current" />
-              <span>Start Navigation Simulation</span>
-            </>
-          )}
-        </button>
-      </div>
-
-      {/* Target Selector Bar */}
-      <div className="glass-panel rounded-2xl p-4 border border-slate-200 bg-white shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-2 flex-1">
-          <MapPin className="w-4 h-4 text-teal-600 shrink-0" />
-          <span className="text-xs font-bold text-slate-700 shrink-0">Destination Charger:</span>
-          <select
-            value={targetStationId}
-            disabled={isTracking}
-            onChange={(e) => {
-              setTargetStationId(e.target.value);
-              const st = stations.find((s) => s.id === Number(e.target.value));
-              if (st && onSelectStation) onSelectStation(st);
-            }}
-            className="w-full max-w-md px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-300 text-xs font-semibold text-slate-900 focus:outline-none focus:border-teal-500"
-          >
-            {stations.map((st) => (
-              <option key={st.id || st.stationCode} value={st.id}>
-                {st.name} — {st.address} ({st.maxPowerKw} kW)
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="text-[11px] text-slate-500 font-medium">
-          Requires active browser tab and GPS permission.
+        {/* Live HUD Status Pill */}
+        <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#0F1B2D] border border-[#1E3A5F] text-xs font-mono shadow-sm">
+          <span className={`w-2.5 h-2.5 rounded-full ${isTracking ? 'bg-emerald-400 animate-ping' : 'bg-slate-500'}`} />
+          <span className={isTracking ? 'text-emerald-300 font-bold' : 'text-slate-400'}>
+            {isTracking ? 'LIVE NAVIGATION BROADCAST' : 'NAV STANDBY'}
+          </span>
         </div>
       </div>
 
-      {/* Live Telemetry Gauges Row */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
-          <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-            <span>Vehicle Speed</span>
-            <Gauge className="w-4 h-4 text-teal-600" />
-          </div>
-          <div className="text-2xl font-black text-slate-900 font-mono">
-            {currentSpeed} <span className="text-xs font-normal text-slate-500">km/h</span>
-          </div>
-          <span className="text-[10px] text-slate-400 block mt-1">Urban cruise velocity</span>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
-          <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-            <span>Remaining Distance</span>
-            <MapPin className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="text-2xl font-black text-emerald-700 font-mono">
-            {remainingKm} <span className="text-xs font-normal text-slate-500">km</span>
-          </div>
-          <span className="text-[10px] text-slate-400 block mt-1">Direct route distance</span>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
-          <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-            <span>Estimated Arrival (ETA)</span>
-            <Clock className="w-4 h-4 text-amber-500" />
-          </div>
-          <div className="text-2xl font-black text-amber-600 font-mono">
-            {etaMins} <span className="text-xs font-normal text-slate-500">mins</span>
-          </div>
-          <span className="text-[10px] text-slate-400 block mt-1">Based on current road path</span>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
-          <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
-            <span>Live Battery SOC</span>
-            <BatteryMedium className="w-4 h-4 text-emerald-600" />
-          </div>
-          <div className="text-2xl font-black text-slate-900 font-mono">
-            {Math.round(batterySoc)}%
-          </div>
-          <span className="text-[10px] text-emerald-700 font-bold block mt-1">Normal consumption</span>
-        </div>
-      </div>
-
-      {/* Leaflet OpenStreetMap Navigation View */}
-      <div className="relative">
-        <LeafletMapView
-          userLocation={userLocation}
-          gpsAccuracy={gpsAccuracy}
-          gpsStatus={gpsStatus}
-          trackingPosition={isTracking ? trackingPos : null}
-          stations={stations}
-          selectedStation={targetStation}
-          routeCoordinates={routeCoords}
-          onRecenter={onRecenterGps}
-          vehicle={vehicle}
-          height="520px"
-        />
-
-        {isTracking && (
-          <div className="absolute bottom-5 left-5 z-10 px-4 py-2.5 rounded-2xl bg-white/95 backdrop-blur-md border border-teal-500/50 text-xs flex items-center gap-3 shadow-lg">
-            <div className="w-3 h-3 rounded-full bg-emerald-500 animate-ping" />
-            <div>
-              <div className="font-bold text-slate-900">Live GPS Navigation Active</div>
-              <div className="text-[11px] text-slate-600 font-mono">
-                Heading towards {targetStation?.name}
-              </div>
+      {/* Target Selector & Real-Time Cockpit Bar */}
+      <div className="bg-[#0F1B2D] border border-[#1E3A5F] rounded-2xl p-5 shadow-sm space-y-4">
+        <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
+          {/* Target Station Select */}
+          <div className="flex-1 flex items-center gap-3">
+            <MapPin className="w-5 h-5 text-teal-400 shrink-0" />
+            <div className="flex-1">
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                Active Destination Charging Station
+              </label>
+              <select
+                value={targetStationId}
+                onChange={(e) => {
+                  setTargetStationId(e.target.value);
+                  const st = stations.find((s) => s.id === Number(e.target.value));
+                  if (st && onSelectStation) onSelectStation(st);
+                }}
+                className="w-full px-3 py-2 rounded-xl bg-[#060D1A] border border-[#1E3A5F] text-sm text-slate-100 font-bold focus:outline-none focus:border-teal-500"
+              >
+                {stations.map((s) => (
+                  <option key={s.id || s.stationCode} value={s.id}>
+                    {s.name} ({s.distanceKm != null ? `${s.distanceKm} km` : 'Near'}) — {s.maxPowerKw}kW
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
-        )}
+
+          {/* Start / Stop Navigation Button */}
+          <div className="flex items-center gap-2">
+            {!isTracking ? (
+              <button
+                onClick={() => setIsTracking(true)}
+                className="px-6 py-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-teal-600/25 transition-all hover:scale-105"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span>Start Live Navigation</span>
+              </button>
+            ) : (
+              <button
+                onClick={() => setIsTracking(false)}
+                className="px-6 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-rose-600/25 transition-all"
+              >
+                <Square className="w-4 h-4 fill-current" />
+                <span>End Navigation</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Real-time Cockpit Metrics */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-[#1E3A5F]">
+          <div className="p-3 rounded-xl bg-[#060D1A] border border-[#1E3A5F]">
+            <span className="text-[10px] text-slate-400 block font-medium">Remaining Distance</span>
+            <span className="text-2xl font-black text-teal-400 font-mono">{remainingKm}</span>
+            <span className="text-[10px] text-slate-500 block">kilometres to destination</span>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[#060D1A] border border-[#1E3A5F]">
+            <span className="text-[10px] text-slate-400 block font-medium">Estimated Arrival (ETA)</span>
+            <span className="text-2xl font-black text-emerald-400 font-mono">~{etaMins}</span>
+            <span className="text-[10px] text-slate-500 block">minutes driving</span>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[#060D1A] border border-[#1E3A5F]">
+            <span className="text-[10px] text-slate-400 block font-medium">Current Speed</span>
+            <span className="text-2xl font-black text-slate-100 font-mono">{currentSpeed}</span>
+            <span className="text-[10px] text-slate-500 block">km/h GPS telemetry</span>
+          </div>
+
+          <div className="p-3 rounded-xl bg-[#060D1A] border border-[#1E3A5F]">
+            <span className="text-[10px] text-slate-400 block font-medium">Live Battery SOC</span>
+            <span className="text-2xl font-black text-amber-400 font-mono">{batterySoc}%</span>
+            <span className="text-[10px] text-slate-500 block">vehicle battery reserve</span>
+          </div>
+        </div>
       </div>
+
+      {/* Main Full-Scale Leaflet Map View */}
+      <LeafletMapView
+        userLocation={userLocation}
+        gpsAccuracy={gpsAccuracy}
+        gpsStatus={gpsStatus}
+        stations={stations}
+        selectedStation={targetStation}
+        routeCoordinates={routeCoords}
+        trackingPosition={isTracking ? trackingPos : null}
+        onRecenter={onRecenterGps}
+        height="560px"
+      />
     </div>
   );
 }

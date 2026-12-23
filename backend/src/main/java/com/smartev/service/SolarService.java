@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartev.dto.SolarForecastResponse;
 import com.smartev.model.SolarSystemConfig;
 import com.smartev.repository.SolarSystemConfigRepository;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
@@ -19,12 +20,16 @@ public class SolarService {
 
     private final SolarSystemConfigRepository solarSystemConfigRepository;
     private final WeatherService weatherService;
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public SolarService(SolarSystemConfigRepository solarSystemConfigRepository, WeatherService weatherService) {
         this.solarSystemConfigRepository = solarSystemConfigRepository;
         this.weatherService = weatherService;
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(8000);
+        factory.setReadTimeout(8000);
+        this.restTemplate = new RestTemplate(factory);
     }
 
     public SolarForecastResponse getSolarMonitoring(String deviceId, Double lat, Double lon, String mode,
@@ -90,7 +95,8 @@ public class SolarService {
 
             double direct = current.has("direct_radiation") ? current.get("direct_radiation").asDouble() : 0.0;
             double diffuse = current.has("diffuse_radiation") ? current.get("diffuse_radiation").asDouble() : 0.0;
-            double globalIrradiance = Math.max(0.0, direct + diffuse);
+            double shortwave = current.has("shortwave_radiation") ? current.get("shortwave_radiation").asDouble() : 0.0;
+            double globalIrradiance = Math.max(0.0, Math.max(shortwave, direct + diffuse));
 
             // If night time, globalIrradiance is 0
             double cloudCover = current.has("cloud_cover") ? current.get("cloud_cover").asDouble() : 15.0;
@@ -165,31 +171,37 @@ public class SolarService {
         }
 
         // Photovoltaic generation equation:
-        // P_pv = SystemCapacity_kW * (Irradiance / 1000) * PerformanceRatio * TemperatureDerate
+        // P_pv = SystemCapacity_kW * (Irradiance / 1000) * EfficiencyFactor * PerformanceRatio * TemperatureDerate
         // Derate: -0.4% per °C above 25°C standard cell temperature
         double cellTemp = tempC + (irradianceWm2 / 800.0) * 25.0;
         double tempDerate = 1.0 - Math.max(0, cellTemp - 25.0) * 0.004;
         double performanceRatio = 0.82; // Inverter, cable, dust factor
+        double efficiencyFactor = Math.max(0.5, efficiencyPct / 19.5);
 
         double effectiveCapacity = mode.contains("POTENTIAL") ? 5.0 : capacityKw;
-        double currentPower = Math.round(effectiveCapacity * (irradianceWm2 / 1000.0) * performanceRatio * tempDerate * 100.0) / 100.0;
+        double currentPower = Math.round(effectiveCapacity * (irradianceWm2 / 1000.0) * efficiencyFactor * performanceRatio * tempDerate * 100.0) / 100.0;
         resp.setCurrentPowerKw(Math.max(0.0, currentPower));
 
-        // Today's estimated generation (approx 4.6 peak sun hours * effective capacity)
-        double todayKwh = Math.round(effectiveCapacity * 4.65 * (1.0 - cloudCover * 0.005) * 10.0) / 10.0;
-        resp.setEnergyGeneratedTodayKwh(todayKwh);
-        resp.setPeakPowerTodayKw(Math.round(effectiveCapacity * 0.88 * 10.0) / 10.0);
+        resp.setMeasurementDistinction(hourlyNode != null
+                ? "Live Open-Meteo Satellite Irradiance & Photovoltaic Generation Model (Estimated Output, not physical inverter telemetry)."
+                : "Analytical Clear-Sky Solar Model (Fallback when Open-Meteo API is unreachable).");
 
-        resp.setMeasurementDistinction("Meteorological Irradiance & Photovoltaic Generation Model (Empirical Estimate). " +
-                "Actual physical inverter output may vary based on inverter clipping, panel tilt, azimuth orientation, and dust accumulation.");
-
-        // Build hourly forecast curve
+        // Build hourly forecast curve from real Open-Meteo hourly array
         List<SolarForecastResponse.HourlySolarData> hourlyList = new ArrayList<>();
+        double totalTodayKwh = 0.0;
+        double peakTodayKw = 0.0;
+        double peakDaytimeSolarSum = 0.0;
+        int peakDaytimeHours = 0;
+        int bestStartHour = -1;
+        int bestEndHour = -1;
+
         if (hourlyNode != null && hourlyNode.has("time")) {
             JsonNode times = hourlyNode.get("time");
             JsonNode directs = hourlyNode.get("direct_radiation");
             JsonNode diffuses = hourlyNode.get("diffuse_radiation");
+            JsonNode shortwaves = hourlyNode.get("shortwave_radiation");
             JsonNode clouds = hourlyNode.get("cloud_cover");
+            JsonNode temps = hourlyNode.get("temperature_2m");
 
             int max = Math.min(times.size(), 24);
             for (int i = 0; i < max; i++) {
@@ -197,9 +209,22 @@ public class SolarService {
                 String hourLabel = timeStr.contains("T") ? timeStr.substring(timeStr.indexOf("T") + 1) : timeStr;
                 double dir = directs != null && directs.size() > i ? directs.get(i).asDouble() : 0.0;
                 double dif = diffuses != null && diffuses.size() > i ? diffuses.get(i).asDouble() : 0.0;
-                double ghi = Math.max(0.0, dir + dif);
+                double sw = shortwaves != null && shortwaves.size() > i ? shortwaves.get(i).asDouble() : 0.0;
+                double ghi = Math.max(0.0, Math.max(sw, dir + dif));
                 double cld = clouds != null && clouds.size() > i ? clouds.get(i).asDouble() : 0.0;
-                double pKw = Math.round(effectiveCapacity * (ghi / 1000.0) * performanceRatio * 100.0) / 100.0;
+                double hTemp = temps != null && temps.size() > i ? temps.get(i).asDouble() : tempC;
+                double hCellTemp = hTemp + (ghi / 800.0) * 25.0;
+                double hDerate = 1.0 - Math.max(0, hCellTemp - 25.0) * 0.004;
+
+                double pKw = Math.round(effectiveCapacity * (ghi / 1000.0) * efficiencyFactor * performanceRatio * hDerate * 100.0) / 100.0;
+                totalTodayKwh += pKw;
+                if (pKw > peakTodayKw) peakTodayKw = pKw;
+                if (ghi >= 250.0) {
+                    if (bestStartHour == -1) bestStartHour = i;
+                    bestEndHour = i;
+                    peakDaytimeSolarSum += pKw;
+                    peakDaytimeHours++;
+                }
 
                 hourlyList.add(new SolarForecastResponse.HourlySolarData(hourLabel, Math.round(ghi * 10.0) / 10.0, pKw, cld));
             }
@@ -210,22 +235,48 @@ public class SolarService {
                 if (h >= 6 && h <= 18) {
                     rad = Math.sin((h - 6) / 12.0 * Math.PI) * 850.0;
                 }
-                double pKw = Math.round(effectiveCapacity * (rad / 1000.0) * performanceRatio * 100.0) / 100.0;
+                double pKw = Math.round(effectiveCapacity * (rad / 1000.0) * efficiencyFactor * performanceRatio * 100.0) / 100.0;
+                totalTodayKwh += pKw;
+                if (pKw > peakTodayKw) peakTodayKw = pKw;
+                if (rad >= 250.0) {
+                    if (bestStartHour == -1) bestStartHour = h;
+                    bestEndHour = h;
+                    peakDaytimeSolarSum += pKw;
+                    peakDaytimeHours++;
+                }
                 hourlyList.add(new SolarForecastResponse.HourlySolarData(String.format("%02d:00", h), Math.round(rad * 10.0) / 10.0, pKw, 15.0));
             }
         }
+
+        double todayKwh = Math.round(totalTodayKwh * 10.0) / 10.0;
+        resp.setEnergyGeneratedTodayKwh(todayKwh);
+        resp.setPeakPowerTodayKw(Math.round(peakTodayKw * 100.0) / 100.0);
         resp.setHourlyForecast(hourlyList);
 
-        // Smart Solar-Aware EV Charging Recommendation
+        // Dynamic Solar-Aware EV Charging Recommendation (relative to 3.7 kW smart AC EV charger demand)
+        double chargerDemandKw = 3.7;
+        double windowSolarShare = 0.0;
+        if (peakDaytimeHours > 0) {
+            double totalWindowDemand = peakDaytimeHours * chargerDemandKw;
+            windowSolarShare = Math.min(100.0, Math.round((peakDaytimeSolarSum / totalWindowDemand) * 1000.0) / 10.0);
+        }
+        double windowGridShare = Math.round((100.0 - windowSolarShare) * 10.0) / 10.0;
+
+        String optStart = bestStartHour >= 0 ? String.format("%02d:00", bestStartHour) : "10:00";
+        String optEnd = bestEndHour >= 0 ? String.format("%02d:00", Math.min(23, bestEndHour + 1)) : "15:00";
+
         SolarForecastResponse.SolarRecommendation rec = new SolarForecastResponse.SolarRecommendation();
-        rec.setOptimalWindowStart("11:00 AM");
-        rec.setOptimalWindowEnd("03:30 PM");
-        rec.setAvailableSolarKwh(Math.round(todayKwh * 0.72 * 10.0) / 10.0);
-        rec.setSolarSharePercentage(78.5);
-        rec.setGridSharePercentage(21.5);
-        rec.setEstimatedSavings(Math.round(rec.getAvailableSolarKwh() * 8.5 * 10.0) / 10.0); // Cost saved vs peak grid tariff
+        rec.setOptimalWindowStart(optStart);
+        rec.setOptimalWindowEnd(optEnd);
+        rec.setAvailableSolarKwh(Math.round(peakDaytimeSolarSum * 10.0) / 10.0);
+        rec.setSolarSharePercentage(windowSolarShare);
+        rec.setGridSharePercentage(windowGridShare);
+        rec.setEstimatedSavings(Math.round(rec.getAvailableSolarKwh() * 8.5 * 10.0) / 10.0);
         rec.setEstimatedCo2SavedKg(Math.round(rec.getAvailableSolarKwh() * 0.82 * 10.0) / 10.0);
-        rec.setAdvice("Schedule vehicle charging between 11:00 AM and 03:30 PM for peak solar irradiance window. Over 78% of your charge will be 100% green solar energy!");
+        rec.setAdvice(peakDaytimeHours > 0
+                ? String.format("Optimal solar charging window is %s–%s. Based on Open-Meteo irradiance, PV covers ~%.1f%% of a 3.7 kW EV charge (%s kWh solar available).",
+                        optStart, optEnd, windowSolarShare, rec.getAvailableSolarKwh())
+                : "Low solar irradiance forecast today. Grid-assisted charging or off-peak night charging is recommended.");
         resp.setRecommendation(rec);
 
         return resp;

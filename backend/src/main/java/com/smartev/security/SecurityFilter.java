@@ -37,6 +37,15 @@ public class SecurityFilter implements Filter {
         String method = req.getMethod();
         String queryString = req.getQueryString();
 
+        // Allow CORS preflight requests cleanly for deployed environments (e.g., Render)
+        if ("OPTIONS".equalsIgnoreCase(method)) {
+            res.setHeader("Access-Control-Allow-Origin", "*");
+            res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+            res.setHeader("Access-Control-Allow-Headers", "*");
+            res.setStatus(HttpServletResponse.SC_OK);
+            return;
+        }
+
         // Let static assets and actuator pass without aggressive inspection
         if (!uri.startsWith("/api/security/simulate-probe") && uri.startsWith("/api/")) {
             boolean allowed = securityService.inspectRequest(ip, uri, method, queryString);

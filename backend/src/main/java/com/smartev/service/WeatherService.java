@@ -3,6 +3,7 @@ package com.smartev.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.smartev.dto.WeatherResponse;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
@@ -14,8 +15,15 @@ import java.util.List;
 @Service
 public class WeatherService {
 
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    public WeatherService() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(8000);
+        factory.setReadTimeout(8000);
+        this.restTemplate = new RestTemplate(factory);
+    }
 
     public WeatherResponse getWeatherData(Double latitude, Double longitude) {
         if (latitude == null || longitude == null) {
@@ -26,7 +34,7 @@ public class WeatherService {
         try {
             String url = String.format(
                 "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f" +
-                "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,wind_speed_10m,uv_index" +
+                "&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,cloud_cover,wind_speed_10m,uv_index,direct_radiation,shortwave_radiation" +
                 "&hourly=temperature_2m,precipitation_probability,cloud_cover,wind_speed_10m" +
                 "&timezone=auto&forecast_days=1",
                 latitude, longitude
@@ -60,7 +68,11 @@ public class WeatherService {
             resp.setPrecipitationMm(current.has("precipitation") ? current.get("precipitation").asDouble() : 0.0);
             resp.setCloudCover(current.has("cloud_cover") ? current.get("cloud_cover").asDouble() : 20.0);
             resp.setWindSpeedKmh(current.has("wind_speed_10m") ? current.get("wind_speed_10m").asDouble() : 12.0);
-            resp.setUvIndex(current.has("uv_index") ? current.get("uv_index").asDouble() : 5.2);
+            resp.setUvIndex(current.has("uv_index") ? current.get("uv_index").asDouble() : 0.0);
+            double shortwave = current.has("shortwave_radiation") ? current.get("shortwave_radiation").asDouble() : 0.0;
+            double directRad = current.has("direct_radiation") ? current.get("direct_radiation").asDouble() : shortwave;
+            resp.setDirectRadiation(Math.round(Math.max(directRad, shortwave) * 10.0) / 10.0);
+            resp.setDataSource("Open-Meteo Live API");
 
             int code = current.has("weather_code") ? current.get("weather_code").asInt() : 0;
             resp.setWeatherCode(code);
@@ -147,7 +159,9 @@ public class WeatherService {
         resp.setWeatherCode(1);
         resp.setWeatherDescription("Mainly Clear & Sunny");
         resp.setIconCode("sun");
-        resp.setUvIndex(6.8);
+        resp.setUvIndex(0.0);
+        resp.setDirectRadiation(0.0);
+        resp.setDataSource("Fallback Meteorological Model (Open-Meteo Unreachable)");
         resp.setEvRangeImpactPercentage(1.5);
         resp.setEvRangeImpactSummary("Optimal battery operating temperature (+1.5% efficiency).");
 

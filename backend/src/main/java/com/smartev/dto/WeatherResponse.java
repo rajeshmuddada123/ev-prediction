@@ -17,6 +17,8 @@ public class WeatherResponse {
     private String weatherDescription;
     private String iconCode;
     private Double uvIndex;
+    private Double directRadiation;
+    private String dataSource;
     private Double evRangeImpactPercentage; // negative or positive impact factor on range
     private String evRangeImpactSummary;
     private List<HourlyWeather> hourly;
@@ -80,6 +82,10 @@ public class WeatherResponse {
     public void setIconCode(String iconCode) { this.iconCode = iconCode; }
     public Double getUvIndex() { return uvIndex; }
     public void setUvIndex(Double uvIndex) { this.uvIndex = uvIndex; }
+    public Double getDirectRadiation() { return directRadiation; }
+    public void setDirectRadiation(Double directRadiation) { this.directRadiation = directRadiation; }
+    public String getDataSource() { return dataSource; }
+    public void setDataSource(String dataSource) { this.dataSource = dataSource; }
     public Double getEvRangeImpactPercentage() { return evRangeImpactPercentage; }
     public void setEvRangeImpactPercentage(Double evRangeImpactPercentage) { this.evRangeImpactPercentage = evRangeImpactPercentage; }
     public String getEvRangeImpactSummary() { return evRangeImpactSummary; }
